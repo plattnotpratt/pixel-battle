@@ -1,0 +1,163 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Pixel Battle — Sprint 1</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, Arial; display:flex; gap:16px; padding:16px; }
+    #ui { width: 220px; }
+    canvas { border: 1px solid #ccc; image-rendering: pixelated; cursor: crosshair; }
+    .info { font-size: 14px; margin-top: 8px; color: #333; }
+    button { margin-top: 8px; padding: 8px 12px; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <h3>Pixel Battle — Sprint 1</h3>
+    <label>Color: <input id="color" type="color" value="#ff0000"></label>
+    <div class="info">
+      <p>Click canvas to color a pixel.</p>
+      <p id="coords">—</p>
+    </div>
+    <button id="clearBtn">Reset (all white)</button>
+    <div class="info" id="status"></div>
+  </div>
+
+  <canvas id="canvas"></canvas>
+
+<script>
+(async function(){
+  const API_BASE = "http://localhost:3001"; // empty means same origin; otherwise "http://localhost:3000"
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const colorInput = document.getElementById("color");
+  const coordsEl = document.getElementById("coords");
+  const statusEl = document.getElementById("status");
+  const clearBtn = document.getElementById("clearBtn");
+
+  // Load pixels from server
+  async function loadPixels() {
+    setStatus("Loading...");
+    const res = await fetch(API_BASE + "/pixels");
+    if (!res.ok) { setStatus("Failed to load pixels"); throw new Error("Failed to load"); }
+    const data = await res.json();
+    gridW = data.width;
+    gridH = data.height;
+    // convert to 2D array of colors for quick access
+    pixels = new Array(gridH);
+    for (let y=0;y<gridH;y++){ pixels[y] = new Array(gridW).fill("#ffffff"); }
+    for (const p of data.pixels) {
+      pixels[p.y][p.x] = p.color;
+    }
+    setCanvasSize();
+    drawAll();
+    setStatus("Loaded");
+  }
+
+  // Config
+  let gridW = 50, gridH = 50;
+  let pixelSize = 12; // will be set later
+  let pixels = [];
+
+  function setCanvasSize() {
+    // Fit the canvas: try to fit within window height while keeping pixel perfect scaling
+    const maxWidth = window.innerWidth - 260; // leave space for UI
+    const maxHeight = window.innerHeight - 40;
+    // choose pixelSize so that grid fits within both dimensions
+    pixelSize = Math.floor(Math.min(Math.max(6, Math.floor(maxWidth / gridW)), Math.max(6, Math.floor(maxHeight / gridH))));
+    canvas.width = gridW * pixelSize;
+    canvas.height = gridH * pixelSize;
+    // ensure crisp pixels
+    canvas.style.width = canvas.width + "px";
+    canvas.style.height = canvas.height + "px";
+  }
+
+  function drawPixel(x,y,color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(x * pixelSize, y * pixelSize, pixelSize, pixelSize);
+  }
+
+  function drawAll() {
+    for (let y=0;y<gridH;y++){
+      for (let x=0;x<gridW;x++){
+        drawPixel(x,y,pixels[y][x]);
+      }
+    }
+  }
+
+  // Click handling
+  canvas.addEventListener("click", async (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const cx = Math.floor((ev.clientX - rect.left) / pixelSize);
+    const cy = Math.floor((ev.clientY - rect.top) / pixelSize);
+    if (cx < 0 || cy < 0 || cx >= gridW || cy >= gridH) return;
+    const color = colorInput.value;
+    coordsEl.textContent = `x: ${cx}, y: ${cy}`;
+    // Optimistically update UI
+    pixels[cy][cx] = color;
+    drawPixel(cx, cy, color);
+    // POST update to server
+    try {
+      const res = await fetch(API_BASE + "/pixel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x: cx, y: cy, color })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(()=>({error:"unknown"}));
+        setStatus("Server error: " + (err.error||res.status));
+        // reload to be safe
+        await loadPixels();
+      } else {
+        setStatus(`Painted (${cx},${cy})`);
+      }
+    } catch (e) {
+      setStatus("Network error — could not update pixel");
+      console.error(e);
+    }
+  });
+
+  // Reset button (calls server to update all cells) - lightweight approach: do many requests
+  clearBtn.addEventListener("click", async () => {
+    if (!confirm("Reset entire canvas to white?")) return;
+    setStatus("Resetting...");
+    // Option A: simple approach — update every pixel (fine for small grids)
+    const white = "#ffffff";
+    for (let y=0;y<gridH;y++){
+      for (let x=0;x<gridW;x++){
+        pixels[y][x] = white;
+        drawPixel(x,y,white);
+        // fire-and-forget; await to stay simple (but could batch later)
+        await fetch(API_BASE + "/pixel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ x, y, color: white })
+        }).catch(()=>{ /* ignore per-pixel errors here */ });
+      }
+    }
+    setStatus("Canvas reset");
+  });
+
+  function setStatus(msg) {
+    statusEl.textContent = msg;
+  }
+
+  // handle resizing
+  window.addEventListener("resize", () => {
+    setCanvasSize();
+    drawAll();
+  });
+
+  // initial load
+  try {
+    await loadPixels();
+  } catch (e) {
+    setStatus("Could not load initial pixels — is the backend running?");
+    console.error(e);
+  }
+
+})();
+</script>
+</body>
+</html>
