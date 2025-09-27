@@ -1,2 +1,5 @@
 server/node_modules/
 server/.env
+server/pixels.db
+server/pixels.db-shm
+server/pixels.db-wal
